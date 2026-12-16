@@ -401,10 +401,10 @@
                     for (const file of contents) {
                         if (file.type === 'file' && /\.(md|txt)$/i.test(file.name)) {
                             try {
-                                const fileRes = await fetch(file.download_url);
+                                const fileRes = await fetch(file.download_url, { headers });
                                 const text = await fileRes.text();
                                 fetchedNotes.push({
-                                    id: `anemone-${file.sha}`, 
+                                    id: file.path, 
                                     sha: file.sha,
                                     path: file.path, 
                                     title: file.name.replace(/\.[^/.]+$/, "").replace(/-/g, ' ').toLowerCase(),
@@ -518,35 +518,90 @@
                 setEvolveMode('adapt_form');
             };
 
-            const pushToGitHub = async (title, content, sha = null) => {
-                const trimmedToken = accessToken.trim();
-                const fileName = sha && editingNote ? editingNote.path.split('/').pop() : (title.toLowerCase().replace(/\s+/g, '-') + '.md');
-                const apiUrl = `https://api.github.com/repos/${REPO_CONFIG.owner}/${REPO_CONFIG.repo}/contents/${REPO_CONFIG.path}/${fileName}`;
+            const pushToGitHub = async (title, content, targetNote = null, token = "") => {
+                const trimmedToken = (token || accessToken).trim();
+                if (!trimmedToken) throw new Error("token required");
+
+                const isAdapting = Boolean(targetNote);
+                const slug = (title || 'untitled').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'untitled';
+                const targetPath = isAdapting ? targetNote.path : `${REPO_CONFIG.path}/${slug}.md`;
+                const apiUrl = `https://api.github.com/repos/${REPO_CONFIG.owner}/${REPO_CONFIG.repo}/contents/${targetPath}`;
                 
                 const contentBase64 = btoa(unescape(encodeURIComponent(content)));
+                const payload = {
+                    message: isAdapting ? `adapt: ${title}` : `attach: ${title}`,
+                    content: contentBase64,
+                    branch: REPO_CONFIG.branch
+                };
+                if (isAdapting && targetNote.sha) {
+                    payload.sha = targetNote.sha;
+                }
+
                 const response = await fetch(apiUrl, {
                     method: 'PUT',
-                    headers: { 'Authorization': `Bearer ${trimmedToken}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ 
-                        message: sha ? `adapt: ${title}` : `attach: ${title}`, 
-                        content: contentBase64, 
-                        branch: REPO_CONFIG.branch, 
-                        sha: sha 
-                    })
+                    headers: {
+                        'Authorization': `Bearer ${trimmedToken}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload)
                 });
-                if (!response.ok) throw new Error("push failed");
+                if (!response.ok) {
+                    const errBody = await response.json().catch(() => ({}));
+                    throw new Error(errBody.message || `push failed (${response.status})`);
+                }
+                const result = await response.json();
+                return {
+                    path: targetPath,
+                    sha: result.content?.sha || targetNote?.sha || null,
+                    title: isAdapting ? targetNote.title : slug.replace(/-/g, ' ')
+                };
             };
 
             const handleEvolve = async () => {
+                const isAdapting = evolveMode === 'adapt_form' && editingNote;
+                const target = isAdapting ? editingNote : null;
+                const trimmedTitle = newNoteTitle.trim();
+                const trimmedToken = accessToken.trim();
+
+                if (!trimmedTitle) {
+                    setSyncStatus('title required');
+                    return;
+                }
+
                 setIsSyncing(true);
+                setSyncStatus(isAdapting ? 'adapting...' : 'attaching...');
                 try {
-                    const isAdapting = evolveMode === 'adapt_form' && editingNote;
-                    await pushToGitHub(newNoteTitle, newNoteContent, isAdapting ? editingNote.sha : null);
+                    const savedMeta = await pushToGitHub(trimmedTitle, newNoteContent, target, trimmedToken);
+                    const updatedDate = new Date().toISOString().split('T')[0];
+
+                    if (isAdapting) {
+                        setNotes(prev => prev.map(n => n.id === target.id ? {
+                            ...n,
+                            sha: savedMeta.sha || n.sha,
+                            content: newNoteContent,
+                            charCount: newNoteContent.length,
+                            date: updatedDate
+                        } : n));
+                        setSelectedNote(prev => prev && prev.id === target.id ? {
+                            ...prev,
+                            sha: savedMeta.sha || prev.sha,
+                            content: newNoteContent,
+                            charCount: newNoteContent.length,
+                            date: updatedDate
+                        } : prev);
+                    }
+
                     setSyncStatus(isAdapting ? 'adapted' : 'attached');
-                    setNewNoteTitle(""); setNewNoteContent(""); setEvolveMode('none'); setEditingNote(null);
-                    setTimeout(fetchFromReef, 1500);
-                } catch (err) { setSyncStatus('error'); }
-                finally { setIsSyncing(false); }
+                    setNewNoteTitle("");
+                    setNewNoteContent("");
+                    setEvolveMode('none');
+                    setEditingNote(null);
+                    setTimeout(() => fetchFromReef(trimmedToken), 1500);
+                } catch (err) {
+                    setSyncStatus(err.message ? err.message.toLowerCase() : 'error');
+                } finally {
+                    setIsSyncing(false);
+                }
             };
 
             const cullFromPermanent = async (note) => {
@@ -559,11 +614,17 @@
                         headers: { 'Authorization': `Bearer ${trimmedToken}`, 'Content-Type': 'application/json' },
                         body: JSON.stringify({ message: `cull: ${note.title}`, sha: note.sha, branch: REPO_CONFIG.branch })
                     });
-                    if (!response.ok) throw new Error("cull failed");
+                    if (!response.ok) {
+                        const errBody = await response.json().catch(() => ({}));
+                        throw new Error(errBody.message || "cull failed");
+                    }
                     setSyncStatus('culled'); 
-                    setTimeout(fetchFromReef, 1500);
-                } catch (err) { setSyncStatus('error'); }
-                finally { setIsSyncing(false); }
+                    setTimeout(() => fetchFromReef(trimmedToken), 1500);
+                } catch (err) {
+                    setSyncStatus(err.message ? err.message.toLowerCase() : 'error');
+                } finally {
+                    setIsSyncing(false);
+                }
             };
 
             // Verification function to gatekeeper the evolve menu
@@ -794,8 +855,8 @@
                                         <input type="text" placeholder="title" value={newNoteTitle} onChange={(e) => setNewNoteTitle(e.target.value)} className="w-full bg-transparent border-b border-teal-900/20 text-teal-900 text-[12px] mb-2 p-1 font-sans focus:outline-none" />
                                         <textarea placeholder="content..." rows="3" value={newNoteContent} onChange={(e) => setNewNoteContent(e.target.value)} className="w-full bg-transparent border border-teal-900/10 text-teal-900 rounded-sm text-[11px] mb-2 p-2 font-serif focus:outline-none bg-white/40 custom-scrollbar" />
                                         <div className="flex gap-1">
-                                            <button onClick={handleEvolve} className="flex-1 py-1 rounded-sm text-[9px] font-sans bg-teal-700 text-white">save</button>
-                                            <button onClick={() => setEvolveMode('menu')} className="px-2 py-1 text-[9px] opacity-40 uppercase">cancel</button>
+                                            <button onClick={handleEvolve} className="flex-1 py-1 rounded-sm text-[9px] font-sans bg-teal-700 text-white" disabled={isSyncing}>{isSyncing ? 'saving...' : 'save'}</button>
+                                            <button onClick={() => { setEvolveMode('menu'); setEditingNote(null); }} className="px-2 py-1 text-[9px] opacity-40 uppercase">cancel</button>
                                         </div>
                                     </div>
                                 )}
@@ -843,7 +904,7 @@
                     ))}
 
                     <div className="absolute top-8 left-8 sm:top-12 sm:left-12 pointer-events-none z-20">
-                        <h1 className="text-3xl sm:text-5xl tracking-[0.4em] font-light italic text-slate-800 leading-none font-serif uppercase">Anemones</h1>
+                        <h1 className="text-3xl sm:text-5xl tracking-[0.4em] font-light italic text-slate-800 leading-none font-serif uppercase">Anemone REEF</h1>
                         <p className="text-[13px] sm:text-[13px] tracking-[0.4em] mt-0.5 sm:mt-1 opacity-30 font-sans text-slate-800 lowercase">anna emerson</p>
                     </div>
 
