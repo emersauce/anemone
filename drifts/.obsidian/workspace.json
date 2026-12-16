@@ -62,9 +62,21 @@
               "icon": "lucide-file",
               "title": "probably"
             }
+          },
+          {
+            "id": "f5e6c6078ed3bfbc",
+            "type": "leaf",
+            "state": {
+              "type": "release-notes",
+              "state": {
+                "currentVersion": "1.12.4"
+              },
+              "icon": "lucide-book-up",
+              "title": "Release Notes 1.12.4"
+            }
           }
         ],
-        "currentTab": 3
+        "currentTab": 4
       },
       {
         "id": "cdda623358edfd03",
@@ -242,7 +254,7 @@
       "bases:Create new base": false
     }
   },
-  "active": "b65b5b5c7c9db14f",
+  "active": "f5e6c6078ed3bfbc",
   "lastOpenFiles": [
     "and 3.md",
     "probably.md",
