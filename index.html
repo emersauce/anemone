@@ -9,15 +9,6 @@
     <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
-    
-    <!-- Firebase for Persistence Cache -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
-        window.FirebaseSDK = { initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, getFirestore, doc, setDoc, getDoc };
-    </script>
 
     <style>
         @font-face {
@@ -54,7 +45,6 @@
             max-height: 450px;
             object-fit: contain;
         }
-        .no-morph { transition: opacity 0.3s ease-out !important; transform: none !important; }
     </style>
 </head>
 <body>
@@ -257,7 +247,6 @@
             
             const [notes, setNotes] = useState([]);
             const [selectedNote, setSelectedNote] = useState(null);
-            const [isReadingFullScreen, setIsReadingFullScreen] = useState(false);
             const [isReadAllMode, setIsReadAllMode] = useState(false);
             const [isListOpen, setIsListOpen] = useState(false);
             
@@ -270,28 +259,24 @@
             const [isSyncing, setIsSyncing] = useState(false);
             const [sortMode, setSortMode] = useState('newest'); 
 
-            const dbRef = useRef(null);
-            const appId = typeof __app_id !== 'undefined' ? __app_id : 'anemone-reef';
-
             const mouseRef = useRef({ 
                 x: window.innerWidth / 2, 
                 y: window.innerHeight / 2, 
                 angle: 0, 
-                active: false,
                 lastMove: performance.now()
             });
             const anemonesRef = useRef([]);
             const particlesRef = useRef([]);
             const notesRef = useRef([]);
-            const overlayStateRef = useRef({ isReadingFullScreen, isReadAllMode, selectedNote });
+            const overlayStateRef = useRef({ isReadAllMode, selectedNote });
 
             useEffect(() => {
                 notesRef.current = notes;
             }, [notes]);
 
             useEffect(() => {
-                overlayStateRef.current = { isReadingFullScreen, isReadAllMode, selectedNote };
-            }, [isReadingFullScreen, isReadAllMode, selectedNote]);
+                overlayStateRef.current = { isReadAllMode, selectedNote };
+            }, [isReadAllMode, selectedNote]);
 
             const lightPalette = useMemo(() => [
                 { base: '#D4FF00', tip: '#F7FFD1' }, 
@@ -368,8 +353,6 @@
                     if (e.key === 'Escape') {
                         if (isReadAllMode) {
                             setIsReadAllMode(false);
-                        } else if (isReadingFullScreen) {
-                            setIsReadingFullScreen(false);
                         } else if (selectedNote) {
                             setSelectedNote(null);
                         } else if (evolveMode !== 'none') {
@@ -382,7 +365,7 @@
                 };
                 window.addEventListener('keydown', handleKeyDown);
                 return () => window.removeEventListener('keydown', handleKeyDown);
-            }, [isReadAllMode, isReadingFullScreen, selectedNote, evolveMode, isListOpen]);
+            }, [isReadAllMode, selectedNote, evolveMode, isListOpen]);
 
             // Sync Logic: Robust hit to GitHub
             const fetchFromReef = useCallback(async (tokenOverride = "") => {
@@ -417,15 +400,6 @@
                     if (fetchedNotes.length > 0) {
                         setNotes(fetchedNotes);
                         setSyncStatus('active');
-
-                        // Save to cache for offline/fast load
-                        if (dbRef.current) {
-                            const { doc, setDoc } = window.FirebaseSDK;
-                            setDoc(doc(dbRef.current, 'artifacts', appId, 'public', 'data', 'reef_cache', 'last_known_good'), {
-                                notes: fetchedNotes,
-                                timestamp: Date.now()
-                            }).catch(() => {});
-                        }
                     } else {
                         setSyncStatus('reef empty');
                     }
@@ -434,56 +408,12 @@
                 } finally { 
                     setIsSyncing(false); 
                 }
-            }, [accessToken, appId]);
+            }, [accessToken]);
 
-            // Robust startup sequence with SDK polling
+            // Startup sequence
             useEffect(() => {
-                const startUpSequence = async () => {
-                    try {
-                        // Wait for Firebase module scripts to be attached to window
-                        let waitAttempts = 0;
-                        while (!window.FirebaseSDK && waitAttempts < 50) {
-                            await new Promise(r => setTimeout(r, 100));
-                            waitAttempts++;
-                        }
+                fetchFromReef().catch(() => setSyncStatus('init error'));
 
-                        // Even if Firebase SDK fails or is missing (local hosting), we continue to Sync
-                        if (window.FirebaseSDK && typeof __firebase_config !== 'undefined') {
-                            const { initializeApp, getAuth, signInAnonymously, signInWithCustomToken, getFirestore, doc, getDoc } = window.FirebaseSDK;
-                            const firebaseConfig = JSON.parse(__firebase_config);
-                            const app = initializeApp(firebaseConfig);
-                            const auth = getAuth(app);
-                            dbRef.current = getFirestore(app);
-
-                            setSyncStatus('authenticating...');
-                            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                                await signInWithCustomToken(auth, __initial_auth_token);
-                            } else {
-                                await signInAnonymously(auth);
-                            }
-
-                            // Try to load cache first
-                            try {
-                                const cacheSnap = await getDoc(doc(dbRef.current, 'artifacts', appId, 'public', 'data', 'reef_cache', 'last_known_good'));
-                                if (cacheSnap.exists()) {
-                                    const cachedNotes = cacheSnap.data().notes || [];
-                                    setNotes(cachedNotes);
-                                }
-                            } catch (e) {}
-                        }
-
-                        // Always hit sync from GitHub
-                        await fetchFromReef();
-
-                    } catch (error) {
-                        console.error("Startup Sequence Exception:", error);
-                        try { await fetchFromReef(); } catch(e) { setSyncStatus('init error'); }
-                    }
-                };
-
-                startUpSequence();
-
-                // Particle background init
                 const p = [];
                 for(let i=0; i<45; i++) p.push({
                     x: Math.random() * window.innerWidth, y: Math.random() * window.innerHeight,
@@ -491,7 +421,7 @@
                     c: `rgba(255, 255, 255, ${0.2 + Math.random() * 0.3})`
                 });
                 particlesRef.current = p;
-            }, [fetchFromReef, appId]);
+            }, [fetchFromReef]);
 
             const handleAnemoneSelection = async (note) => {
                 setSelectedNote(note);
@@ -637,14 +567,12 @@
                 setIsSyncing(true);
                 setSyncStatus('verifying...');
                 try {
-                    // Try to fetch authenticated user info to verify token
                     const response = await fetch('https://api.github.com/user', {
                         headers: { 'Authorization': `Bearer ${trimmedToken}` }
                     });
                     if (response.ok) {
                         setEvolveMode('menu');
                         setSyncStatus('access granted');
-                        // Refresh data with higher rate limits now that we have a token
                         fetchFromReef(trimmedToken);
                     } else {
                         setSyncStatus('access denied');
@@ -690,7 +618,6 @@
                     const w = window.innerWidth, h = window.innerHeight;
                     const mouse = mouseRef.current;
                     const {
-                        isReadingFullScreen: fullScreenActive,
                         isReadAllMode: readAllActive,
                         selectedNote: activeNote
                     } = overlayStateRef.current;
@@ -735,10 +662,9 @@
                         rCtx.fill();
                     });
 
-                    const isInOverlay = fullScreenActive || readAllActive;
                     const idleTime = now - mouse.lastMove;
                     
-                    if (idleTime > 2000 && !isInOverlay) {
+                    if (idleTime > 2000 && !readAllActive) {
                         let minX = 100, maxX = w - 100, minY = 180, maxY = h - 120; 
                         if (activeNote) maxX = w - 420;
                         const roamX = ((minX + maxX) / 2) + Math.sin(now * 0.0002) * (maxX - minX) * 0.35;
@@ -767,7 +693,7 @@
                     });
 
                     cCtx.save();
-                    if (isInOverlay && idleTime > 1500) cCtx.globalAlpha = Math.max(0, 1 - (idleTime - 1500) / 500);
+                    if (readAllActive && idleTime > 1500) cCtx.globalAlpha = Math.max(0, 1 - (idleTime - 1500) / 500);
                     cCtx.translate(mouse.x, mouse.y); cCtx.rotate(mouse.angle);
                     cCtx.fillStyle = '#ff8c00'; cCtx.beginPath(); cCtx.ellipse(0, 0, 15, 8, 0, 0, Math.PI * 2); cCtx.fill();
                     cCtx.fillStyle = '#fff'; cCtx.fillRect(-6, -7, 4, 14); cCtx.fillRect(4, -5, 3, 10);
@@ -786,10 +712,10 @@
             const updateMouse = (nx, ny) => {
                 const dx = nx - mouseRef.current.x, dy = ny - mouseRef.current.y;
                 if (Math.abs(dx) > 1 || Math.abs(dy) > 1) { mouseRef.current.angle = Math.atan2(dy, dx); mouseRef.current.lastMove = performance.now(); }
-                mouseRef.current.x = nx; mouseRef.current.y = ny; mouseRef.current.active = true;
+                mouseRef.current.x = nx; mouseRef.current.y = ny;
             };
 
-            const closeNote = () => { setSelectedNote(null); setIsReadingFullScreen(false); };
+            const closeNote = () => { setSelectedNote(null); };
 
             return (
                 <div 
@@ -798,13 +724,13 @@
                     onTouchStart={(e) => updateMouse(e.touches[0].clientX, e.touches[0].clientY)}
                     onTouchMove={(e) => updateMouse(e.touches[0].clientX, e.touches[0].clientY)}
                     onClick={() => {
-                        if (isReadAllMode || isReadingFullScreen) return;
+                        if (isReadAllMode) return;
                         let closestId = null, minDistance = Infinity;
                         anemonesRef.current.forEach(a => {
                             const dx = a.x - mouseRef.current.x, dy = a.y - mouseRef.current.y, dist = Math.sqrt(dx*dx + dy*dy);
                             if (dist < 120 * a.scale && dist < minDistance) { minDistance = dist; closestId = a.id; }
                         });
-                        if (closestId) { setIsReadingFullScreen(false); handleAnemoneSelection(notes.find(n => n.id === closestId)); } 
+                        if (closestId) { handleAnemoneSelection(notes.find(n => n.id === closestId)); } 
                         else { setIsListOpen(false); setEvolveMode('none'); closeNote(); }
                     }}
                 >
@@ -853,7 +779,7 @@
                                     <div className="animate-in fade-in slide-in-from-top-1">
                                         <div className="text-[7px] opacity-30 uppercase tracking-widest mb-1">{evolveMode === 'adapt_form' ? 'adapting organism' : 'new organism'}</div>
                                         <input type="text" placeholder="title" value={newNoteTitle} onChange={(e) => setNewNoteTitle(e.target.value)} className="w-full bg-transparent border-b border-teal-900/20 text-teal-900 text-[12px] mb-2 p-1 font-sans focus:outline-none" />
-                                        <textarea placeholder="content..." rows="3" value={newNoteContent} onChange={(e) => setNewNoteContent(e.target.value)} className="w-full bg-transparent border border-teal-900/10 text-teal-900 rounded-sm text-[11px] mb-2 p-2 font-serif focus:outline-none bg-white/40 custom-scrollbar" />
+                                        <textarea placeholder="content..." rows="3" value={newNoteContent} onChange={(e) => setNewNoteContent(e.target.value)} className="w-full border border-teal-900/10 text-teal-900 rounded-sm text-[11px] mb-2 p-2 font-serif focus:outline-none bg-white/40 custom-scrollbar" />
                                         <div className="flex gap-1">
                                             <button onClick={handleEvolve} className="flex-1 py-1 rounded-sm text-[9px] font-sans bg-teal-700 text-white" disabled={isSyncing}>{isSyncing ? 'saving...' : 'save'}</button>
                                             <button onClick={() => { setEvolveMode('menu'); setEditingNote(null); }} className="px-2 py-1 text-[9px] opacity-40 uppercase">cancel</button>
@@ -904,31 +830,25 @@
                     ))}
 
                     <div className="absolute top-8 left-8 sm:top-12 sm:left-12 pointer-events-none z-20">
-                        <h1 className="text-3xl sm:text-5xl tracking-[0.4em] font-light italic text-slate-800 leading-none font-serif uppercase">Anemone REEF</h1>
-                        <p className="text-[13px] sm:text-[13px] tracking-[0.4em] mt-0.5 sm:mt-1 opacity-30 font-sans text-slate-800 lowercase">anna emerson</p>
+                        <h1 className="text-3xl sm:text-5xl tracking-[0.4em] font-light italic text-slate-800 leading-none font-serif uppercase">Anemone</h1>
+                        <p className="text-[13px] tracking-[0.4em] mt-0.5 sm:mt-1 opacity-30 font-sans text-slate-800 lowercase">anna emerson</p>
                     </div>
 
                     <div 
                         onClick={(e) => e.stopPropagation()} 
-                        className={`absolute z-[150] 
-                            ${selectedNote ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8 pointer-events-none'}
-                            ${isReadingFullScreen 
-                                ? 'inset-0 bg-white/70 backdrop-blur-3xl no-morph' 
-                                : 'right-4 top-4 bottom-4 w-[calc(100vw-2rem)] sm:w-[380px] bg-white/95 border-teal-900/10 border rounded-sm shadow-2xl backdrop-blur-md transition-all duration-500 ease-[cubic-bezier(0.2,1,0.2,1)]'
-                            }`}
+                        className={`absolute z-[150] right-4 top-4 bottom-4 w-[calc(100vw-2rem)] sm:w-[380px] bg-white/95 border-teal-900/10 border rounded-sm shadow-2xl backdrop-blur-md transition-all duration-500 ease-[cubic-bezier(0.2,1,0.2,1)] ${selectedNote ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8 pointer-events-none'}`}
                     >
-                        <div className={`h-full flex flex-col relative overflow-hidden transition-all duration-500 ${isReadingFullScreen ? 'max-w-xl mx-auto' : ''}`}>
-                            <div className="absolute inset-0 opacity-[0.02] pointer-events-none mix-blend-multiply bg-[url('https://www.transparenttextures.com/patterns/felt.png')]" />
-                            <div className={`flex justify-between items-center p-5 sm:p-8 flex-shrink-0 z-10`}>
-                                <div className={`text-slate-300 text-[8px] uppercase tracking-[0.3em] font-sans`}>{selectedNote?.date || "..." }</div>
+                        <div className="h-full flex flex-col relative overflow-hidden transition-all duration-500">
+                            <div className="flex justify-between items-center p-5 sm:p-8 flex-shrink-0 z-10">
+                                <div className="text-slate-300 text-[8px] uppercase tracking-[0.3em] font-sans">{selectedNote?.date || "..." }</div>
                                 <button onClick={closeNote} className="text-[10px] uppercase tracking-widest px-2 py-1 rounded-sm text-slate-400 hover:text-slate-900 font-sans">close ✕</button>
                             </div>
-                            <div className={`flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar px-5 pb-24 sm:px-12`}>
+                            <div className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar px-5 pb-24 sm:px-12">
                                 <div className="mb-8 text-center">
                                     <h2 className="text-xl sm:text-2xl font-serif text-slate-950 leading-tight transition-all duration-500 break-words">{selectedNote?.title}</h2>
                                     <div className="h-[1px] w-8 mx-auto mt-6 bg-slate-900/10" />
                                 </div>
-                                <div className={`text-slate-800 font-serif leading-relaxed text-xs sm:text-sm prose prose-slate max-w-none hyphen-auto break-words transition-all duration-500`}>
+                                <div className="text-slate-800 font-serif leading-relaxed text-xs sm:text-sm prose prose-slate max-w-none hyphen-auto break-words transition-all duration-500">
                                     {selectedNote && <div dangerouslySetInnerHTML={{ __html: renderMarkdown(selectedNote.content) }} />}
                                 </div>
                             </div>
